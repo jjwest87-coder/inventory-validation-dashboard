@@ -505,7 +505,12 @@ export default function InventoryTable({
                         <button
                           type="button"
                           onClick={() => openCheck(row)}
-                          title="클릭해서 사유 / 수량 재확인 여부 입력"
+                          // 사유는 칸을 늘리지 않도록 마우스를 올렸을 때만 보여준다.
+                          title={
+                            row.checkReason
+                              ? `사유: ${row.checkReason}${row.checkedByName ? ` (${row.checkedByName})` : ''}\n\n클릭해서 수정`
+                              : '클릭해서 사유 / 수량 재확인 여부 입력'
+                          }
                           className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700 hover:bg-red-200 hover:underline"
                         >
                           확인필요 (
@@ -513,13 +518,10 @@ export default function InventoryTable({
                             ? '입고 없이 증가'
                             : `${row.variance! > 0 ? '+' : ''}${round1(row.variance!)}`}
                           )
+                          {row.checkReason && <span className="ml-0.5" aria-label="사유 있음">✎</span>}
                         </button>
-                        {(row.checkReason || row.recountConfirmed) && (
-                          <div className="mt-1 space-y-0.5 text-[11px] text-slate-600">
-                            {row.recountConfirmed && <p className="font-medium text-emerald-700">✓ 수량 재확인 완료</p>}
-                            {row.checkReason && <p className="whitespace-pre-wrap break-words">사유: {row.checkReason}</p>}
-                            {row.checkedByName && <p className="text-slate-400">({row.checkedByName})</p>}
-                          </div>
+                        {row.recountConfirmed && (
+                          <p className="mt-1 text-[11px] font-medium text-emerald-700">✓ 수량 재확인 완료</p>
                         )}
                       </>
                     ) : (
@@ -536,13 +538,13 @@ export default function InventoryTable({
                       const orderDraft = orderDrafts[row.itemId] ?? '';
                       const orderWarning =
                         orderDraft === '' ? null : checkOrderMultiple(row.orderMultiple, Number(orderDraft));
-                      // 재고가 N개월(LDT 3개월, 그 외 2개월) 예상 사용량보다 적은데 발주가 비어 있거나 0이면 발주 필요로 표시.
+                      // 재고 + 다음달 발주가 N개월(LDT 3개월, 그 외 2개월) 예상 사용량보다 적으면 빨간 표시 —
+                      // 발주가 없으면 "발주 필요", 발주를 넣었는데도 모자라면 "발주 부족".
                       const stock = currentStock(row);
+                      const orderQty = orderDraft === '' ? 0 : Number(orderDraft) || 0;
+                      const covered = stock == null ? null : cleanNum(stock + orderQty);
                       const needsOrder =
-                        stock != null &&
-                        row.usageEstimate != null &&
-                        stock < row.usageEstimate &&
-                        (orderDraft === '' || Number(orderDraft) === 0);
+                        covered != null && row.usageEstimate != null && covered < row.usageEstimate;
                       return (
                         <>
                           <input
@@ -557,17 +559,19 @@ export default function InventoryTable({
                                 : 'border-slate-300 text-slate-900'
                             }`}
                           />
-                          {row.orderMultiple != null && (
-                            <p className="mt-1 text-[11px] text-slate-400">{row.orderMultiple}배수 발주</p>
-                          )}
                           {row.usageEstimate != null && (
-                            <p className="mt-1 text-[11px] text-slate-400">
+                            <p className="mt-1 text-xs font-semibold text-slate-700">
                               {row.usageEstimateMonths}개월 예상: {round1(row.usageEstimate)}
                             </p>
                           )}
+                          {row.orderMultiple != null && (
+                            <p className="mt-1 text-[11px] text-slate-400">{row.orderMultiple}배수 발주</p>
+                          )}
                           {needsOrder && (
                             <p className="mt-1 text-xs font-medium text-red-600">
-                              발주 필요 (재고 {stock} &lt; {row.usageEstimateMonths}개월 예상 {round1(row.usageEstimate!)})
+                              {orderQty > 0
+                                ? `발주 부족 (재고 ${stock} + 발주 ${orderQty} = ${covered} < ${row.usageEstimateMonths}개월 예상 ${round1(row.usageEstimate!)})`
+                                : `발주 필요 (재고 ${stock} < ${row.usageEstimateMonths}개월 예상 ${round1(row.usageEstimate!)})`}
                             </p>
                           )}
                           {orderWarning && <p className="mt-1 text-xs text-red-600">{orderWarning}</p>}
