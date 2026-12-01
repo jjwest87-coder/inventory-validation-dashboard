@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { checkOrderMultiple } from '@/lib/orderRules';
-import { hasUnsavedChanges, setUnsavedChanges } from '@/lib/unsavedChanges';
+import { registerUnsavedChecker, shouldPromptBeforeUnload } from '@/lib/unsavedChanges';
 
 type HistoryEntry = { oldValue: number | null; newValue: number; changedByName: string; changedAt: Date };
 
@@ -175,7 +175,7 @@ export default function InventoryTable({
   // A typed value counts as unsaved when it differs from what's saved. Blank inputs are skipped by
   // 전체 저장, so clearing a field isn't something that could be saved — don't treat it as unsaved.
   const differs = (draft: string | undefined, saved: number | null) =>
-    draft != null && draft !== '' && Number(draft) !== saved;
+    draft != null && draft !== '' && (saved == null || Number(draft) !== Number(saved));
   const hasUnsaved = rows.some(
     (r) =>
       differs(orderDrafts[r.itemId], r.nextOrderedQty) ||
@@ -184,22 +184,26 @@ export default function InventoryTable({
         : differs(actualDrafts[r.itemId], r.actualCount)),
   );
 
-  // Share the state with NavBar / PeriodFilter / 로그아웃 (they ask before leaving), and let the
-  // browser ask on reload, tab close or typing another address.
+  // NavBar / PeriodFilter / 로그아웃 ask the registered checker at the moment someone tries to
+  // leave, so it reads the latest value through this ref (updated after every render).
+  const hasUnsavedRef = useRef(hasUnsaved);
   useEffect(() => {
-    setUnsavedChanges(hasUnsaved);
-    if (!hasUnsaved) return;
+    hasUnsavedRef.current = hasUnsaved;
+  });
+  useEffect(() => {
+    const unregister = registerUnsavedChecker(() => hasUnsavedRef.current);
+    // Reload, tab close or typing another address → the browser's own prompt.
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (!hasUnsavedChanges()) return;
+      if (!shouldPromptBeforeUnload()) return;
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
+      unregister();
       window.removeEventListener('beforeunload', onBeforeUnload);
-      setUnsavedChanges(false);
     };
-  }, [hasUnsaved]);
+  }, []);
 
   /** Stock to compare against the 2-month estimate: the typed (unsaved) count if any, else the saved one. */
   function currentStock(row: Row): number | null {
