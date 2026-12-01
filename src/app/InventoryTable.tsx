@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { checkOrderMultiple } from '@/lib/orderRules';
+import { hasUnsavedChanges, setUnsavedChanges } from '@/lib/unsavedChanges';
 
 type HistoryEntry = { oldValue: number | null; newValue: number; changedByName: string; changedAt: Date };
 
@@ -171,6 +172,35 @@ export default function InventoryTable({
     }
   }
 
+  // A typed value counts as unsaved when it differs from what's saved. Blank inputs are skipped by
+  // 전체 저장, so clearing a field isn't something that could be saved — don't treat it as unsaved.
+  const differs = (draft: string | undefined, saved: number | null) =>
+    draft != null && draft !== '' && Number(draft) !== saved;
+  const hasUnsaved = rows.some(
+    (r) =>
+      differs(orderDrafts[r.itemId], r.nextOrderedQty) ||
+      (r.lots.length > 0
+        ? r.lots.some((l) => differs(lotDrafts[r.itemId]?.[l.id], l.count))
+        : differs(actualDrafts[r.itemId], r.actualCount)),
+  );
+
+  // Share the state with NavBar / PeriodFilter / 로그아웃 (they ask before leaving), and let the
+  // browser ask on reload, tab close or typing another address.
+  useEffect(() => {
+    setUnsavedChanges(hasUnsaved);
+    if (!hasUnsaved) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!hasUnsavedChanges()) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      setUnsavedChanges(false);
+    };
+  }, [hasUnsaved]);
+
   /** Stock to compare against the 2-month estimate: the typed (unsaved) count if any, else the saved one. */
   function currentStock(row: Row): number | null {
     if (row.lots.length > 0) {
@@ -333,8 +363,12 @@ export default function InventoryTable({
                 rs.map((r) => {
                   if (r.itemId !== result.itemId) return r;
                   const changed = r.actualCount !== rec.actualCount;
+                  // Mirror the saved per-LOT counts so they no longer count as unsaved edits.
+                  const savedLots = lotEntries.find((e) => e.itemId === r.itemId)?.lotCounts ?? [];
+                  const savedByLot = new Map(savedLots.map((l) => [l.lotId, l.count]));
                   return {
                     ...r,
+                    lots: r.lots.map((l) => (savedByLot.has(l.id) ? { ...l, count: savedByLot.get(l.id)! } : l)),
                     incomingQty: rec.incomingQty,
                     actualCount: rec.actualCount,
                     expectedCount: rec.expectedCount,

@@ -1,5 +1,7 @@
 'use client';
 
+import { confirmLeave } from '@/lib/unsavedChanges';
+
 const MONTHS = Array.from({ length: 12 }, (_, i) => i + 1);
 
 function yearOptions() {
@@ -25,6 +27,8 @@ export default function PeriodFilter({
   summary?: React.ReactNode;
 }) {
   function navigate(params: { year: number; month: number; assignee?: string }) {
+    // Cancelled → stay; the selects are controlled, so they snap back to the current values.
+    if (!confirmLeave()) return;
     const query: Record<string, string> = { year: String(params.year), month: String(params.month) };
     if (params.assignee !== undefined) query.assignee = params.assignee;
     const search = new URLSearchParams(query);

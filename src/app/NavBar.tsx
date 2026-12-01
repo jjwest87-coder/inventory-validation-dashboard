@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { confirmLeave } from '@/lib/unsavedChanges';
 import LogoutButton from './LogoutButton';
 
 const LINKS: { href: string; label: string; masterOnly?: boolean }[] = [
@@ -23,6 +24,9 @@ export default function NavBar({ isMaster }: { isMaster: boolean }) {
             <Link
               key={l.href}
               href={l.href}
+              onNavigate={(e) => {
+                if (!confirmLeave()) e.preventDefault();
+              }}
               className={`rounded-md px-3 py-1.5 text-sm font-medium ${
                 active ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
               }`}

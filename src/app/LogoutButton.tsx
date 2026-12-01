@@ -1,7 +1,10 @@
 'use client';
 
+import { confirmLeave } from '@/lib/unsavedChanges';
+
 export default function LogoutButton() {
   async function onLogout() {
+    if (!confirmLeave()) return;
     await fetch('/api/auth/logout', { method: 'POST' });
     window.location.href = '/login';
   }
