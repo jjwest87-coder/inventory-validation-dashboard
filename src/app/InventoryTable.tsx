@@ -57,23 +57,41 @@ function isNoIncomingIncrease(row: Row): boolean {
 }
 
 /**
- * Renders "이전값 → ... → 최신값 (수정: 이름)" only when a real correction happened.
+ * Renders "처음값 → 값 (이름) → 값 (이름)" only when a real correction happened, keeping just
+ * each person's last value (in the order of their last change) so repeated edits don't pile up.
  * With nullAsZero (발주), "no value yet" counts as 0 — an order of 0 isn't stored, so going
- * from 0 to 2 would otherwise look like a first entry and show no history.
+ * from 0 to 2 would otherwise look like a first entry and show no history. That first 0 → N is
+ * still treated as a plain first entry when it was made by initialBy (판정의 입력자, i.e. the
+ * person who first saved this month's count) — only someone else filling it in shows as a 수정.
  */
-function CorrectionNote({ history, nullAsZero = false }: { history: HistoryEntry[]; nullAsZero?: boolean }) {
-  const hasCorrection = history.some((h, i) => i > 0 || h.oldValue != null || nullAsZero);
-  if (!hasCorrection) return null;
-  const first = history[0].oldValue ?? (nullAsZero ? 0 : null);
-  const chain = (first != null ? [first, ...history.map((h) => h.newValue)] : history.map((h) => h.newValue))
-    .map(cleanNum)
-    .join(' → ');
-  const last = history[history.length - 1];
-  return (
-    <p className="mt-1 text-[11px] text-amber-600 print:hidden">
-      수정: {chain} ({last.changedByName})
-    </p>
-  );
+function CorrectionNote({
+  history,
+  nullAsZero = false,
+  initialBy = null,
+}: {
+  history: HistoryEntry[];
+  nullAsZero?: boolean;
+  initialBy?: string | null;
+}) {
+  if (history.length === 0) return null;
+  // A first entry (no previous value) is the starting value, not a correction.
+  const firstIsInitial =
+    history[0].oldValue == null && (!nullAsZero || (initialBy != null && history[0].changedByName === initialBy));
+  const base = history[0].oldValue ?? (firstIsInitial ? history[0].newValue : 0);
+  const corrections = firstIsInitial ? history.slice(1) : history;
+  if (corrections.length === 0) return null;
+
+  // delete + set moves a person to the end, so the order follows each person's last change.
+  const lastByPerson = new Map<string, HistoryEntry>();
+  for (const h of corrections) {
+    lastByPerson.delete(h.changedByName);
+    lastByPerson.set(h.changedByName, h);
+  }
+  const chain = [
+    String(cleanNum(base)),
+    ...[...lastByPerson.values()].map((h) => `${cleanNum(h.newValue)} (${h.changedByName})`),
+  ].join(' → ');
+  return <p className="mt-1 text-[11px] text-amber-600 print:hidden">수정: {chain}</p>;
 }
 
 export default function InventoryTable({
@@ -569,16 +587,14 @@ export default function InventoryTable({
                           )}
                           {needsOrder && (
                             <p className="mt-1 text-xs font-medium text-red-600">
-                              {orderQty > 0
-                                ? `발주 부족 (재고 ${stock} + 발주 ${orderQty} = ${covered} < ${row.usageEstimateMonths}개월 예상 ${round1(row.usageEstimate!)})`
-                                : `발주 필요 (재고 ${stock} < ${row.usageEstimateMonths}개월 예상 ${round1(row.usageEstimate!)})`}
+                              발주량 확인
                             </p>
                           )}
                           {orderWarning && <p className="mt-1 text-xs text-red-600">{orderWarning}</p>}
                         </>
                       );
                     })()}
-                    <CorrectionNote history={row.nextOrderHistory} nullAsZero />
+                    <CorrectionNote history={row.nextOrderHistory} nullAsZero initialBy={row.submittedByName} />
                   </td>
                 </tr>
               );
