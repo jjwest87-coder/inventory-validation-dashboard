@@ -8,6 +8,11 @@ import PeriodFilter from './PeriodFilter';
 
 type SearchParams = { year?: string; month?: string; assignee?: string };
 
+/** Months of usage the 다음달 발주 should cover: LDT 입고 품목은 월말 입고라 3개월, 그 외 2개월. */
+function orderCoverMonths(supplierName: string | null | undefined) {
+  return supplierName?.trim().toUpperCase() === 'LDT' ? 3 : 2;
+}
+
 export default async function DashboardPage({
   searchParams,
 }: {
@@ -31,6 +36,7 @@ export default async function DashboardPage({
   const items = await db.item.findMany({
     where: assigneeFilter === 'all' ? { active: true } : { active: true, assigneeId: assigneeFilter },
     orderBy: { code: 'asc' },
+    include: { supplier: true },
   });
   const itemIds = items.map((i) => i.id);
 
@@ -116,11 +122,22 @@ export default async function DashboardPage({
       flagged: r?.flagged ?? false,
       isBaseline: r?.isBaseline ?? true,
       submittedAt: r?.submittedAt ?? null,
-      submittedByName: r ? (staffNameById.get(r.staffId) ?? r.staffId) : null,
+      // 판정의 입력자 = 처음 저장한 사람. Records saved before staffId stopped being overwritten on
+      // correction may hold the last editor instead, so prefer the first-entry ChangeLog row (oldValue null).
+      submittedByName: (() => {
+        if (!r) return null;
+        const firstEntry = actualHistory.find((h) => h.oldValue == null);
+        return firstEntry ? firstEntry.changedByName : (staffNameById.get(r.staffId) ?? r.staffId);
+      })(),
+      checkReason: r?.checkReason ?? null,
+      recountConfirmed: r?.recountConfirmed ?? false,
+      checkedByName: r?.checkedBy ? (staffNameById.get(r.checkedBy) ?? r.checkedBy) : null,
       nextOrderedQty: nextOrder?.orderedQty ?? null,
-      twoMonthUsageEstimate: (() => {
+      // LDT 입고 품목은 시약이 월말에 들어와서 다음달 발주를 3개월치로 본다 (그 외 2개월).
+      usageEstimateMonths: orderCoverMonths(item.supplier?.name),
+      usageEstimate: (() => {
         const avg = avgUsageByItemId.get(item.id);
-        return avg == null ? null : avg * 2;
+        return avg == null ? null : avg * orderCoverMonths(item.supplier?.name);
       })(),
       actualCountHistory: actualHistory,
       nextOrderHistory,

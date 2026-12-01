@@ -25,8 +25,12 @@ type Row = {
   isBaseline: boolean;
   submittedAt: Date | null;
   submittedByName: string | null;
+  checkReason: string | null;
+  recountConfirmed: boolean;
+  checkedByName: string | null;
   nextOrderedQty: number | null;
-  twoMonthUsageEstimate: number | null;
+  usageEstimateMonths: number;
+  usageEstimate: number | null;
   actualCountHistory: HistoryEntry[];
   nextOrderHistory: HistoryEntry[];
   lots: { id: number; lotNumber: string; count: number | null }[];
@@ -52,11 +56,15 @@ function isNoIncomingIncrease(row: Row): boolean {
   );
 }
 
-/** Renders "이전값 → ... → 최신값 (수정: 이름)" only when a real correction happened. */
-function CorrectionNote({ history }: { history: HistoryEntry[] }) {
-  const hasCorrection = history.some((h, i) => i > 0 || h.oldValue != null);
+/**
+ * Renders "이전값 → ... → 최신값 (수정: 이름)" only when a real correction happened.
+ * With nullAsZero (발주), "no value yet" counts as 0 — an order of 0 isn't stored, so going
+ * from 0 to 2 would otherwise look like a first entry and show no history.
+ */
+function CorrectionNote({ history, nullAsZero = false }: { history: HistoryEntry[]; nullAsZero?: boolean }) {
+  const hasCorrection = history.some((h, i) => i > 0 || h.oldValue != null || nullAsZero);
   if (!hasCorrection) return null;
-  const first = history[0].oldValue;
+  const first = history[0].oldValue ?? (nullAsZero ? 0 : null);
   const chain = (first != null ? [first, ...history.map((h) => h.newValue)] : history.map((h) => h.newValue))
     .map(cleanNum)
     .join(' → ');
@@ -97,6 +105,64 @@ export default function InventoryTable({
   const [rowError, setRowError] = useState<Record<number, string>>({});
   const [saving, setSaving] = useState(false);
   const [summary, setSummary] = useState<string | null>(null);
+  const [checkTarget, setCheckTarget] = useState<number | null>(null);
+  const [checkReasonDraft, setCheckReasonDraft] = useState('');
+  const [recountDraft, setRecountDraft] = useState(false);
+  const [checkSaving, setCheckSaving] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
+
+  function openCheck(row: Row) {
+    setCheckTarget(row.itemId);
+    setCheckReasonDraft(row.checkReason ?? '');
+    setRecountDraft(row.recountConfirmed);
+    setCheckError(null);
+  }
+
+  async function saveCheck() {
+    if (checkTarget == null) return;
+    setCheckSaving(true);
+    setCheckError(null);
+    try {
+      const res = await fetch('/api/check-notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ itemId: checkTarget, yearMonth, reason: checkReasonDraft, recountConfirmed: recountDraft }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setCheckError(data.error ?? '저장 실패');
+        return;
+      }
+      setRows((rs) =>
+        rs.map((r) =>
+          r.itemId === checkTarget
+            ? {
+                ...r,
+                checkReason: data.checkReason,
+                recountConfirmed: data.recountConfirmed,
+                checkedByName: data.checkedByName,
+              }
+            : r,
+        ),
+      );
+      setCheckTarget(null);
+    } catch {
+      setCheckError('저장 실패');
+    } finally {
+      setCheckSaving(false);
+    }
+  }
+
+  /** Stock to compare against the 2-month estimate: the typed (unsaved) count if any, else the saved one. */
+  function currentStock(row: Row): number | null {
+    if (row.lots.length > 0) {
+      const drafts = row.lots.map((l) => lotDrafts[row.itemId]?.[l.id] ?? '');
+      if (drafts.some((d) => d !== '')) return cleanNum(drafts.reduce((sum, d) => sum + (Number(d) || 0), 0));
+      return row.actualCount;
+    }
+    const draft = actualDrafts[row.itemId] ?? '';
+    return draft !== '' ? Number(draft) : row.actualCount;
+  }
 
   async function saveAll() {
     setSaving(true);
@@ -179,7 +245,8 @@ export default function InventoryTable({
                     flagged: rec.flagged,
                     isBaseline: rec.isBaseline,
                     submittedAt: rec.submittedAt,
-                    submittedByName: changerName,
+                    // 판정의 입력자는 처음 저장한 사람으로 유지 — 수정자는 수정 이력에 따로 남는다.
+                    submittedByName: r.submittedByName ?? changerName,
                     actualCountHistory: changed
                       ? [
                           ...r.actualCountHistory,
@@ -258,7 +325,8 @@ export default function InventoryTable({
                     flagged: rec.flagged,
                     isBaseline: rec.isBaseline,
                     submittedAt: rec.submittedAt,
-                    submittedByName: changerName,
+                    // 판정의 입력자는 처음 저장한 사람으로 유지 — 수정자는 수정 이력에 따로 남는다.
+                    submittedByName: r.submittedByName ?? changerName,
                     actualCountHistory: changed
                       ? [
                           ...r.actualCountHistory,
@@ -433,13 +501,27 @@ export default function InventoryTable({
                     ) : row.isBaseline ? (
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-500">기준월</span>
                     ) : row.flagged ? (
-                      <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700">
-                        확인필요 (
-                        {isNoIncomingIncrease(row)
-                          ? '입고 없이 증가'
-                          : `${row.variance! > 0 ? '+' : ''}${round1(row.variance!)}`}
-                        )
-                      </span>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openCheck(row)}
+                          title="클릭해서 사유 / 수량 재확인 여부 입력"
+                          className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700 hover:bg-red-200 hover:underline"
+                        >
+                          확인필요 (
+                          {isNoIncomingIncrease(row)
+                            ? '입고 없이 증가'
+                            : `${row.variance! > 0 ? '+' : ''}${round1(row.variance!)}`}
+                          )
+                        </button>
+                        {(row.checkReason || row.recountConfirmed) && (
+                          <div className="mt-1 space-y-0.5 text-[11px] text-slate-600">
+                            {row.recountConfirmed && <p className="font-medium text-emerald-700">✓ 수량 재확인 완료</p>}
+                            {row.checkReason && <p className="whitespace-pre-wrap break-words">사유: {row.checkReason}</p>}
+                            {row.checkedByName && <p className="text-slate-400">({row.checkedByName})</p>}
+                          </div>
+                        )}
+                      </>
                     ) : (
                       <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700">
                         정상
@@ -454,6 +536,13 @@ export default function InventoryTable({
                       const orderDraft = orderDrafts[row.itemId] ?? '';
                       const orderWarning =
                         orderDraft === '' ? null : checkOrderMultiple(row.orderMultiple, Number(orderDraft));
+                      // 재고가 N개월(LDT 3개월, 그 외 2개월) 예상 사용량보다 적은데 발주가 비어 있거나 0이면 발주 필요로 표시.
+                      const stock = currentStock(row);
+                      const needsOrder =
+                        stock != null &&
+                        row.usageEstimate != null &&
+                        stock < row.usageEstimate &&
+                        (orderDraft === '' || Number(orderDraft) === 0);
                       return (
                         <>
                           <input
@@ -463,7 +552,7 @@ export default function InventoryTable({
                             onChange={(e) => setOrderDrafts((d) => ({ ...d, [row.itemId]: e.target.value }))}
                             onWheel={(e) => e.currentTarget.blur()}
                             className={`w-20 [appearance:textfield] rounded border px-2 py-1 text-base font-bold [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none ${
-                              orderWarning
+                              orderWarning || needsOrder
                                 ? 'border-red-400 bg-red-50 text-red-900 focus:border-red-500 focus:outline-none'
                                 : 'border-slate-300 text-slate-900'
                             }`}
@@ -471,16 +560,21 @@ export default function InventoryTable({
                           {row.orderMultiple != null && (
                             <p className="mt-1 text-[11px] text-slate-400">{row.orderMultiple}배수 발주</p>
                           )}
-                          {row.twoMonthUsageEstimate != null && (
+                          {row.usageEstimate != null && (
                             <p className="mt-1 text-[11px] text-slate-400">
-                              2개월 예상: {round1(row.twoMonthUsageEstimate)}
+                              {row.usageEstimateMonths}개월 예상: {round1(row.usageEstimate)}
+                            </p>
+                          )}
+                          {needsOrder && (
+                            <p className="mt-1 text-xs font-medium text-red-600">
+                              발주 필요 (재고 {stock} &lt; {row.usageEstimateMonths}개월 예상 {round1(row.usageEstimate!)})
                             </p>
                           )}
                           {orderWarning && <p className="mt-1 text-xs text-red-600">{orderWarning}</p>}
                         </>
                       );
                     })()}
-                    <CorrectionNote history={row.nextOrderHistory} />
+                    <CorrectionNote history={row.nextOrderHistory} nullAsZero />
                   </td>
                 </tr>
               );
@@ -488,6 +582,69 @@ export default function InventoryTable({
           </tbody>
         </table>
       </div>
+      {checkTarget != null &&
+        (() => {
+          const target = rows.find((r) => r.itemId === checkTarget);
+          if (!target) return null;
+          return (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 print:hidden"
+              onClick={() => !checkSaving && setCheckTarget(null)}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                className="w-full max-w-md rounded-lg bg-white p-5 shadow-xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <h2 className="text-base font-semibold text-slate-900">확인필요 사유 입력</h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  {target.code} · {target.name} — 실사 {target.actualCount ?? '-'} / 예상{' '}
+                  {target.expectedCount == null ? '-' : round1(target.expectedCount)}
+                </p>
+                <label className="mt-4 block text-sm font-medium text-slate-700">
+                  사유
+                  <textarea
+                    value={checkReasonDraft}
+                    onChange={(e) => setCheckReasonDraft(e.target.value)}
+                    maxLength={500}
+                    rows={4}
+                    autoFocus
+                    className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 text-sm font-normal focus:border-slate-500 focus:outline-none"
+                  />
+                </label>
+                <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={recountDraft}
+                    onChange={(e) => setRecountDraft(e.target.checked)}
+                    className="h-4 w-4"
+                  />
+                  수량 재확인 완료
+                </label>
+                {checkError && <p className="mt-2 text-xs text-red-600">{checkError}</p>}
+                <div className="mt-5 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCheckTarget(null)}
+                    disabled={checkSaving}
+                    className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    취소
+                  </button>
+                  <button
+                    type="button"
+                    onClick={saveCheck}
+                    disabled={checkSaving}
+                    className="rounded-md bg-slate-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {checkSaving ? '저장 중...' : '저장'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
     </div>
   );
 }

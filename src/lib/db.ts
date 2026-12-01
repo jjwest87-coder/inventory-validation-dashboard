@@ -109,6 +109,10 @@ export interface MonthlyRecordRow {
   flagged: boolean;
   isBaseline: boolean;
   submittedAt: Date | null;
+  checkReason: string | null;
+  recountConfirmed: boolean;
+  checkedBy: string | null;
+  checkedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -270,6 +274,11 @@ async function ensureSchema(): Promise<void> {
       "detail" TEXT NOT NULL,
       "createdAt" TEXT NOT NULL
     )`,
+    // 확인필요 판정에 대한 사유 / 수량 재확인 여부 (added after MonthlyRecord shipped).
+    `ALTER TABLE "MonthlyRecord" ADD COLUMN IF NOT EXISTS "checkReason" TEXT`,
+    `ALTER TABLE "MonthlyRecord" ADD COLUMN IF NOT EXISTS "recountConfirmed" INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE "MonthlyRecord" ADD COLUMN IF NOT EXISTS "checkedBy" TEXT`,
+    `ALTER TABLE "MonthlyRecord" ADD COLUMN IF NOT EXISTS "checkedAt" TEXT`,
   ];
   // Run every CREATE TABLE as one batched round trip (in order, inside a
   // transaction) instead of awaiting them one at a time — on a cold start
@@ -423,6 +432,10 @@ function toRecord(row: Record<string, unknown> | undefined): MonthlyRecordRow | 
     flagged: Boolean(row.flagged),
     isBaseline: Boolean(row.isBaseline),
     submittedAt: row.submittedAt ? new Date(row.submittedAt as string) : null,
+    checkReason: (row.checkReason as string) ?? null,
+    recountConfirmed: Boolean(row.recountConfirmed),
+    checkedBy: (row.checkedBy as string) ?? null,
+    checkedAt: row.checkedAt ? new Date(row.checkedAt as string) : null,
     createdAt: new Date(row.createdAt as string),
     updatedAt: new Date(row.updatedAt as string),
   };
@@ -839,7 +852,6 @@ export const db = {
            ("itemId", "yearMonth", "staffId", "incomingQty", "actualCount", "previousStock", "expectedCount", "avgUsageUsed", "variance", "flagged", "isBaseline", "submittedAt", "createdAt", "updatedAt")
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          ON CONFLICT ("itemId", "yearMonth") DO UPDATE SET
-           "staffId" = EXCLUDED."staffId",
            "incomingQty" = EXCLUDED."incomingQty",
            "actualCount" = EXCLUDED."actualCount",
            "previousStock" = EXCLUDED."previousStock",
@@ -868,6 +880,24 @@ export const db = {
         ],
       );
       return (await this.findUnique({ where }))!;
+    },
+    /** Saves the 확인필요 follow-up (reason + whether the count was re-checked) on an existing record. */
+    async updateCheck({
+      where,
+      data,
+    }: {
+      where: { itemId_yearMonth: { itemId: number; yearMonth: string } };
+      data: { checkReason: string | null; recountConfirmed: boolean; checkedBy: string };
+    }): Promise<MonthlyRecordRow | null> {
+      const { itemId, yearMonth } = where.itemId_yearMonth;
+      const now = nowIso();
+      await q(
+        `UPDATE "MonthlyRecord"
+            SET "checkReason" = $3, "recountConfirmed" = $4, "checkedBy" = $5, "checkedAt" = $6, "updatedAt" = $6
+          WHERE "itemId" = $1 AND "yearMonth" = $2`,
+        [itemId, yearMonth, data.checkReason, data.recountConfirmed ? 1 : 0, data.checkedBy, now],
+      );
+      return this.findUnique({ where });
     },
   },
 
